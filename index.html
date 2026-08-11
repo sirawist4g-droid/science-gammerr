@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Evolution AR: 6 Senses of Survival</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;600;700&display=swap" rel="stylesheet">
+    
+    <!-- MediaPipe Holistic & Camera Utils -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/holistic/holistic.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            font-family: 'Prompt', sans-serif;
+            overflow: hidden;
+            background-color: #0f172a;
+            color: white;
+            user-select: none;
+        }
+        
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover;
+        }
+        
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+        }
+
+        /* พื้นหลังสำหรับ UI Modal */
+        .modal-bg {
+            background-image: url('https://images.unsplash.com/photo-1511497584788-876760111969?q=80&w=1920&auto=format&fit=crop'); /* รูปป่าไม้/ธรรมชาติ */
+            background-size: cover;
+            background-position: center;
+        }
+        .modal-overlay {
+            background-color: rgba(15, 23, 42, 0.85); /* สีน้ำเงินเข้มโปร่งแสงทับรูปภาพ */
+            backdrop-filter: blur(8px);
+        }
+
+        .fade-in { animation: fadeIn 0.5s ease-in-out forwards; }
+        .fade-out { animation: fadeOut 0.5s ease-in-out forwards; }
+        .pop-in { animation: popIn 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards; }
+
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes fadeOut { from { opacity: 1; } to { opacity: 0; display: none; } }
+        @keyframes popIn { from { opacity: 0; transform: scale(0.8); } to { opacity: 1; transform: scale(1); } }
+
+        /* Floating particles for correct answers */
+        .particle {
+            position: absolute;
+            pointer-events: none;
+            animation: floatUp 1s ease-out forwards;
+            font-size: 2rem;
+            z-index: 20;
+        }
+        @keyframes floatUp {
+            0% { transform: translateY(0) scale(1); opacity: 1; }
+            100% { transform: translateY(-100px) scale(1.5); opacity: 0; }
+        }
+
+        .hidden-el { display: none !important; }
+        
+        /* เงาข้อความให้อ่านง่ายขึ้นเมื่อไม่มีพื้นหลัง */
+        .text-shadow-sm {
+            text-shadow: 1px 1px 3px rgba(0,0,0,0.8);
+        }
+    </style>
+</head>
+<body class="relative w-screen h-screen">
+
+    <!-- Video Feed (Hidden, used for MediaPipe processing) -->
+    <video id="input_video" class="hidden" autoplay playsinline></video>
+    
+    <!-- Game Canvas -->
+    <canvas id="output_canvas" class="absolute top-0 left-0 w-full h-full z-0"></canvas>
+
+    <!-- UI Layer -->
+    <div id="ui_layer" class="absolute top-0 left-0 w-full h-full z-10 pointer-events-none flex flex-col justify-between">
+        
+        <!-- HUD (Heads Up Display) -->
+        <div id="hud" class="hidden-el w-full p-4 flex justify-between items-start pointer-events-none">
+            <div class="glass-panel rounded-2xl p-4 w-1/3 max-w-xs">
+                <h2 id="stage_title" class="text-xl font-bold text-teal-300">Stage 1</h2>
+                <p id="stage_desc" class="text-sm text-gray-200 mt-1">บรรยายภารกิจ</p>
+            </div>
+            <div class="flex flex-col items-end gap-2">
+                <!-- ระบบจับเวลา -->
+                <div id="timer_container" class="glass-panel rounded-2xl px-6 py-2 text-xl font-bold transition-colors duration-300">
+                    ⏱️ เวลา: <span id="time_display">30</span>s
+                </div>
+                <div class="glass-panel rounded-2xl px-6 py-2 text-xl font-bold text-yellow-300">
+                    คะแนน: <span id="score_display">0</span>
+                </div>
+                <div class="glass-panel rounded-full px-4 py-1 text-xs text-gray-300">
+                    FPS: <span id="fps_display">0</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Center Notification (Success/Error) -->
+        <div id="center_msg" class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-4xl font-bold opacity-0 transition-opacity duration-300 drop-shadow-lg z-20">
+            ยอดเยี่ยม!
+        </div>
+
+        <!-- Fallback Controls (For Manual Play) - นำ Background ออกตามคำขอ -->
+        <div id="fallback_controls" class="hidden-el w-full p-4 pb-8 flex flex-col items-center pointer-events-auto z-20">
+            <span class="text-sm text-gray-200 text-shadow-sm mb-2">โหมดควบคุมสำรอง (ปุ่ม/เมาส์)</span>
+            <div id="dynamic_controls" class="flex gap-2 flex-wrap justify-center"></div>
+        </div>
+    </div>
+
+    <!-- Loading / Start Screen -->
+    <div id="start_screen" class="absolute top-0 left-0 w-full h-full z-50 flex items-center justify-center modal-bg">
+        <div class="modal-overlay absolute inset-0"></div>
+        <div class="relative glass-panel rounded-3xl p-8 max-w-lg w-full text-center pop-in border border-white/20">
+            <h1 class="text-4xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-teal-400 to-blue-500 mb-2">
+                Evolution AR
+            </h1>
+            <h2 class="text-xl text-teal-200 mb-6">6 Senses of Survival</h2>
+            
+            <div class="text-left bg-black/40 rounded-xl p-4 mb-6 text-sm text-gray-200 leading-relaxed shadow-inner">
+                <p><strong>ตัวชี้วัด:</strong> ว 1.1 ป.5/2 การปรับตัวของสิ่งมีชีวิต</p>
+                <p class="mt-2 text-yellow-200 text-xs">กติกาใหม่: แต่ละด่านมีเวลา 30 วินาที! หากทำสำเร็จจะกดเปลี่ยนด่านเอง แต่ถ้าหมดเวลา ระบบจะเปลี่ยนด่านให้อัตโนมัติ</p>
+            </div>
+
+            <div id="loading_status" class="text-yellow-400 mb-4 animate-pulse">
+                กำลังโหลดโมเดล AI กรุณารอสักครู่...
+            </div>
+            
+            <button id="start_btn" class="hidden-el w-full bg-gradient-to-r from-teal-500 to-blue-600 hover:from-teal-400 hover:to-blue-500 text-white font-bold py-3 px-6 rounded-xl shadow-lg transform transition hover:scale-105 active:scale-95 pointer-events-auto border border-teal-300/50">
+                เริ่มต้นการเรียนรู้
+            </button>
+        </div>
+    </div>
+
+    <!-- Lesson / Knowledge Screen -->
+    <div id="lesson_screen" class="hidden-el absolute top-0 left-0 w-full h-full z-50 flex items-center justify-center modal-bg">
+        <div class="modal-overlay absolute inset-0"></div>
+        <div class="relative glass-panel rounded-3xl p-8 max-w-lg w-full text-center pop-in border border-white/20">
+            <div class="text-6xl mb-4" id="lesson_icon">📖</div>
+            <h1 id="lesson_header" class="text-3xl font-bold text-yellow-400 mb-2">สรุปความรู้</h1>
+            <h2 id="lesson_title" class="text-xl text-teal-300 mb-6">ชื่อหัวข้อ</h2>
+            
+            <div id="lesson_text" class="text-left bg-black/50 rounded-xl p-6 mb-6 text-base text-gray-200 leading-relaxed shadow-inner">
+                <!-- เนื้อหาจะถูกแทรกที่นี่ -->
+            </div>
+            
+            <button id="next_stage_btn" class="w-full bg-gradient-to-r from-teal-500 to-blue-600 hover:from-teal-400 hover:to-blue-500 text-white font-bold py-3 px-6 rounded-xl shadow-lg transform transition hover:scale-105 active:scale-95 pointer-events-auto border border-teal-300/50">
+                ไปด่านต่อไป ➔
+            </button>
+        </div>
+    </div>
+
+    <!-- End Screen -->
+    <div id="end_screen" class="hidden-el absolute top-0 left-0 w-full h-full z-50 flex items-center justify-center modal-bg">
+        <div class="modal-overlay absolute inset-0"></div>
+        <div class="relative glass-panel rounded-3xl p-8 max-w-lg w-full text-center border border-white/20">
+            <div class="text-6xl mb-4">🎉</div>
+            <h1 class="text-4xl font-bold text-yellow-400 mb-2">ภารกิจสำเร็จ!</h1>
+            <h2 class="text-2xl text-white mb-6">คุณคือผู้รอดชีวิตที่แท้จริง</h2>
+            
+            <div class="bg-black/40 rounded-xl p-6 mb-6 text-lg shadow-inner">
+                <p>คะแนนรวม: <span id="final_score" class="font-bold text-teal-300 text-2xl">0</span></p>
+                <p>ระดับความสำเร็จ: <span id="final_grade" class="font-bold text-blue-300 text-2xl">S</span></p>
+            </div>
+            
+            <button onclick="location.reload()" class="w-full bg-white/20 hover:bg-white/30 text-white font-bold py-3 px-6 rounded-xl shadow border border-white/50 pointer-events-auto transition">
+                เล่นอีกครั้ง
+            </button>
+        </div>
+    </div>
+
+    <!-- Voice Input Fallback -->
+    <div id="voice_fallback_modal" class="hidden-el absolute top-0 left-0 w-full h-full z-50 flex items-center justify-center bg-black/80 pointer-events-auto">
+        <div class="glass-panel p-6 rounded-2xl text-center">
+            <p class="mb-4">ไมโครโฟนไม่ทำงาน กรุณาพิมพ์คำตอบ:</p>
+            <input type="text" id="voice_input_text" class="w-full px-4 py-2 rounded text-black mb-4 focus:outline-none" placeholder="พิมพ์คำตอบที่นี่...">
+            <button id="voice_submit_btn" class="bg-teal-500 hover:bg-teal-400 px-6 py-2 rounded text-white font-bold transition">ส่งคำตอบ</button>
+        </div>
+    </div>
+
+    <script>
+        // Elements
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const uiElements = {
+            startScreen: document.getElementById('start_screen'),
+            startBtn: document.getElementById('start_btn'),
+            loadingStatus: document.getElementById('loading_status'),
+            hud: document.getElementById('hud'),
+            stageTitle: document.getElementById('stage_title'),
+            stageDesc: document.getElementById('stage_desc'),
+            scoreDisplay: document.getElementById('score_display'),
+            fpsDisplay: document.getElementById('fps_display'),
+            timeDisplay: document.getElementById('time_display'),
+            timerContainer: document.getElementById('timer_container'),
+            centerMsg: document.getElementById('center_msg'),
+            endScreen: document.getElementById('end_screen'),
+            finalScore: document.getElementById('final_score'),
+            finalGrade: document.getElementById('final_grade'),
+            fallbackControls: document.getElementById('fallback_controls'),
+            dynamicControls: document.getElementById('dynamic_controls'),
+            voiceModal: document.getElementById('voice_fallback_modal'),
+            voiceInput: document.getElementById('voice_input_text'),
+            voiceBtn: document.getElementById('voice_submit_btn'),
+            lessonScreen: document.getElementById('lesson_screen'),
+            lessonHeader: document.getElementById('lesson_header'),
+            lessonIcon: document.getElementById('lesson_icon'),
+            lessonTitle: document.getElementById('lesson_title'),
+            lessonText: document.getElementById('lesson_text'),
+            nextStageBtn: document.getElementById('next_stage_btn')
+        };
+
+        function resizeCanvas() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        const gameState = {
+            isRunning: false,
+            currentStageIndex: 0,
+            score: 0,
+            timeLeft: 30,
+            lastFrameTime: performance.now(),
+            fps: 0,
+            frameCount: 0,
+            arData: { face: null, pose: null, leftHand: null, rightHand: null },
+            mousePos: { x: 0, y: 0, isDown: false },
+            speechRecognition: null
+        };
+
+        // ระบบเสียง (Web Audio API)
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        let audioCtx;
+
+        function initAudio() {
+            if (!audioCtx) audioCtx = new AudioContext();
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+        }
+
+        function playSound(type) {
+            if (!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            if (type === 'beep') { // เสียงเตือนใกล้หมดเวลา
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(800, audioCtx.currentTime);
+                gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'timeout') { // เสียงหมดเวลา
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(200, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(50, audioCtx.currentTime + 0.5);
+                gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.5);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.5);
+            } else if (type === 'success') { // เสียงตอบถูก
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(600, audioCtx.currentTime);
+                osc.frequency.setValueAtTime(900, audioCtx.currentTime + 0.1);
+                gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.3);
+            }
+        }
+
+        // ระบบจับเวลา
+        let stageTimerInterval;
+        let autoNextTimeout;
+
+        function startTimer() {
+            gameState.timeLeft = 30;
+            uiElements.timeDisplay.innerText = gameState.timeLeft;
+            uiElements.timerContainer.classList.remove('text-red-500', 'animate-pulse');
+            uiElements.timerContainer.classList.add('text-white');
+
+            clearInterval(stageTimerInterval);
+            stageTimerInterval = setInterval(() => {
+                if (!gameState.isRunning) return;
+                
+                gameState.timeLeft--;
+                uiElements.timeDisplay.innerText = gameState.timeLeft;
+
+                // เตือน 5 วิสุดท้าย
+                if (gameState.timeLeft <= 5 && gameState.timeLeft > 0) {
+                    uiElements.timerContainer.classList.remove('text-white');
+                    uiElements.timerContainer.classList.add('text-red-500', 'animate-pulse');
+                    playSound('beep');
+                }
+
+                if (gameState.timeLeft <= 0) {
+                    clearInterval(stageTimerInterval);
+                    handleTimeout();
+                }
+            }, 1000);
+        }
+
+        function stopTimer() {
+            clearInterval(stageTimerInterval);
+        }
+
+        function handleTimeout() {
+            gameState.isRunning = false;
+            playSound('timeout');
+            showCenterMsg("หมดเวลา!", "text-red-500");
+            
+            setTimeout(() => {
+                showLessonScreen(gameState.currentStageIndex, true); // true = อัตโนมัติเปลี่ยนด่าน
+            }, 1500);
+        }
+
+        // ฟังก์ชันแปลงพิกัด AI ให้ตรงกับจอ
+        function getCanvasPos(x_norm, y_norm) {
+            if (!videoElement.videoWidth) return { x: (1 - x_norm) * canvasElement.width, y: y_norm * canvasElement.height };
+            const scale = Math.max(canvasElement.width / videoElement.videoWidth, canvasElement.height / videoElement.videoHeight);
+            const drawW = videoElement.videoWidth * scale;
+            const drawH = videoElement.videoHeight * scale;
+            const drawX = (canvasElement.width - drawW) / 2;
+            const drawY = (canvasElement.height - drawH) / 2;
+            return {
+                x: drawX + (1 - x_norm) * drawW, // Mirroring
+                y: drawY + y_norm * drawH
+            };
+        }
+
+        const stages = [
+            {
+                id: 1,
+                title: "ด่านที่ 1: มือ (การสร้างรูปร่าง)",
+                desc: "ลากชิ้นส่วนอวัยวะไปใส่สัตว์ให้ถูกต้อง (ทำ 3 ภารกิจติดกัน)",
+                lesson: {
+                    title: "การปรับโครงสร้างร่างกาย (Body Structure)",
+                    text: "สัตว์แต่ละชนิดมีการปรับเปลี่ยนโครงสร้างร่างกายให้เหมาะสมกับการดำรงชีวิตและสภาพแวดล้อม เช่น อูฐมีโหนกเก็บไขมัน หมีขั้วโลกมีขนหนากันหนาว และเป็ดมีพังผืดที่เท้าเพื่อว่ายน้ำ"
+                },
+                tasks: [
+                    { target: "🐪", item: "⛰️", msg: "โหนกอูฐช่วยเก็บไขมัน!" },
+                    { target: "🐻‍❄️", item: "🧥", msg: "ขนหนาช่วยกันหนาว!" },
+                    { target: "🦆", item: "🦶", msg: "เท้าพังผืดช่วยว่ายน้ำ!" }
+                ],
+                currentTask: 0,
+                dragItem: { x: 0.5, y: 0.8, radius: 0.08, isDragging: false },
+                targetItem: { x: 0.5, y: 0.3, radius: 0.1 },
+                init: function() {
+                    this.currentTask = 0;
+                    this.resetItem();
+                    setupFallbackButtons([{label: "คลิกค้างเพื่อลาก", action: null}]);
+                },
+                resetItem: function() { this.dragItem.x = 0.5; this.dragItem.y = 0.8; this.dragItem.isDragging = false; },
+                update: function(ctx, arData, canvasW, canvasH) {
+                    let pointerX = gameState.mousePos.x, pointerY = gameState.mousePos.y, usingMouse = gameState.mousePos.isDown;
+
+                    if (arData.rightHand) {
+                        let indexPos = getCanvasPos(arData.rightHand[8].x, arData.rightHand[8].y);
+                        pointerX = indexPos.x; pointerY = indexPos.y;
+                        let thumbPos = getCanvasPos(arData.rightHand[4].x, arData.rightHand[4].y);
+                        if (Math.sqrt(Math.pow(indexPos.x - thumbPos.x, 2) + Math.pow(indexPos.y - thumbPos.y, 2)) < 60) usingMouse = true;
+                    }
+
+                    let dX = this.dragItem.x * canvasW, dY = this.dragItem.y * canvasH;
+                    if (usingMouse && Math.hypot(pointerX - dX, pointerY - dY) < this.dragItem.radius * canvasW) this.dragItem.isDragging = true;
+                    if (!usingMouse) this.dragItem.isDragging = false;
+
+                    if (this.dragItem.isDragging) {
+                        this.dragItem.x = pointerX / canvasW; this.dragItem.y = pointerY / canvasH;
+                        let tX = this.targetItem.x * canvasW, tY = this.targetItem.y * canvasH;
+                        
+                        if (Math.hypot(pointerX - tX, pointerY - tY) < this.targetItem.radius * canvasW) {
+                            playSound('success');
+                            showCenterMsg(this.tasks[this.currentTask].msg, "text-green-400");
+                            gameState.score += 50;
+                            uiElements.scoreDisplay.innerText = gameState.score;
+                            createParticles(tX, tY, '✨');
+                            
+                            this.currentTask++;
+                            if (this.currentTask >= this.tasks.length) stageComplete(50, "ยอดเยี่ยม! คุณเข้าใจโครงสร้างสัตว์");
+                            else this.resetItem();
+                        }
+                    }
+
+                    if(this.currentTask < this.tasks.length) {
+                        ctx.font = "120px Arial"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                        ctx.fillText(this.tasks[this.currentTask].target, this.targetItem.x * canvasW, this.targetItem.y * canvasH);
+                        ctx.font = "80px Arial";
+                        ctx.fillText(this.tasks[this.currentTask].item, this.dragItem.x * canvasW, this.dragItem.y * canvasH);
+                        ctx.font = "30px Prompt"; ctx.fillStyle = "white";
+                        ctx.fillText(`ภารกิจ: ${this.currentTask + 1} / ${this.tasks.length}`, canvasW/2, canvasH*0.15);
+                    }
+                }
+            },
+            {
+                id: 2,
+                title: "ด่านที่ 2: ปาก (วิวัฒนาการ)",
+                desc: "อ้าปากกิน 'เมล็ดพืช' (🌻) หลบ 'พริก' (🌶️) สะสมให้ครบ 5 คะแนน",
+                lesson: {
+                    title: "วิวัฒนาการของปากอาหาร (Beak Evolution)",
+                    text: "ลักษณะจงอยปากและฟันของสัตว์พัฒนามาให้เหมาะสมกับประเภทอาหารที่พวกมันกิน นกที่กินเมล็ดพืชจะมีปากหนาแข็งแรง ส่วนนกกินน้ำหวานมีปากแหลมยาวเพื่อลดการแย่งอาหารกัน"
+                },
+                seeds: [], score: 0, mouthOpenFallback: false,
+                init: function() {
+                    this.seeds = []; this.score = 0;
+                    setupFallbackButtons([{label: "อ้าปาก (คลิก)", action: () => { this.mouthOpenFallback = true; setTimeout(()=>this.mouthOpenFallback=false, 300); }}]);
+                },
+                update: function(ctx, arData, canvasW, canvasH) {
+                    let isMouthOpen = this.mouthOpenFallback;
+                    let mouthX = 0.5 * canvasW, mouthY = 0.7 * canvasH;
+
+                    if (arData.face) {
+                        let upper = getCanvasPos(arData.face[13].x, arData.face[13].y);
+                        let lower = getCanvasPos(arData.face[14].x, arData.face[14].y);
+                        if (arData.face[14].y - arData.face[13].y > 0.04) isMouthOpen = true; 
+                        mouthX = upper.x; mouthY = (upper.y + lower.y) / 2;
+                    }
+
+                    if (Math.random() < 0.05) {
+                        let isPoison = Math.random() < 0.3;
+                        this.seeds.push({ x: 0.2 + Math.random()*0.6, y: -0.1, speed: 0.008 + Math.random()*0.006, type: isPoison ? '🌶️' : '🌻', isPoison: isPoison });
+                    }
+
+                    ctx.font = "50px Arial"; ctx.textAlign = "center";
+                    for (let i = this.seeds.length - 1; i >= 0; i--) {
+                        let seed = this.seeds[i]; seed.y += seed.speed;
+                        ctx.fillText(seed.type, seed.x * canvasW, seed.y * canvasH);
+
+                        if (isMouthOpen && Math.hypot(seed.x * canvasW - mouthX, seed.y * canvasH - mouthY) < 80) {
+                            this.seeds.splice(i, 1);
+                            if (seed.isPoison) {
+                                this.score = Math.max(0, this.score - 1); showCenterMsg("อ๊ากก เผ็ด! -1", "text-red-400");
+                            } else {
+                                playSound('success'); this.score++; createParticles(mouthX, mouthY, '✨');
+                            }
+                            uiElements.scoreDisplay.innerText = gameState.score + (this.score * 10);
+                            if (this.score >= 5) stageComplete(50, "ยอดเยี่ยม! ปากที่แข็งแรงเหมาะกับกินเมล็ดพืช");
+                        } else if (seed.y > 1.2) {
+                            this.seeds.splice(i, 1);
+                        }
+                    }
+                    ctx.font = isMouthOpen ? "120px Arial" : "90px Arial";
+                    ctx.fillText("🦅", mouthX, mouthY);
+                    ctx.font = "30px Prompt"; ctx.fillStyle = "white";
+                    ctx.fillText(`เป้าหมาย: ${this.score} / 5`, canvasW/2, canvasH*0.15);
+                }
+            },
+            {
+                id: 3,
+                title: "ด่านที่ 3: ใบหน้า (แหล่งที่อยู่)",
+                desc: "หันหน้าซ้าย/ขวา เพื่อเลือกแหล่งที่อยู่ให้ถูก (ตอบถูก 3 ครั้งติด)",
+                lesson: {
+                    title: "แหล่งที่อยู่อาศัย (Habitat)",
+                    text: "สิ่งมีชีวิตต้องเลือกอาศัยในแหล่งที่อยู่ที่สอดคล้องกับธรรมชาติของตน เพื่อให้มีอาหาร แหล่งน้ำ และที่หลบภัยที่เพียงพอต่อการรอดชีวิต"
+                },
+                tasks: [
+                    { animal: "🐧", left: "🌵 ทะเลทราย", right: "❄️ ขั้วโลก", ans: 'right' },
+                    { animal: "🐪", left: "🏜️ ทะเลทราย", right: "💧 สระน้ำ", ans: 'left' },
+                    { animal: "🐸", left: "ภูเขาไฟ 🌋", right: "สระน้ำ 💧", ans: 'right' }
+                ],
+                currentTask: 0, cooldown: 0,
+                init: function() { this.currentTask = 0; this.cooldown = 60; this.setupBtns(); },
+                setupBtns: function() {
+                    if(this.currentTask >= this.tasks.length) return;
+                    setupFallbackButtons([
+                        {label: `ซ้าย: ${this.tasks[this.currentTask].left}`, action: () => this.checkAnswer('left')},
+                        {label: `ขวา: ${this.tasks[this.currentTask].right}`, action: () => this.checkAnswer('right')}
+                    ]);
+                },
+                checkAnswer: function(dir) {
+                    if(this.cooldown > 0) return;
+                    if (dir === this.tasks[this.currentTask].ans) {
+                        playSound('success'); showCenterMsg("ถูกต้อง!", "text-green-400");
+                        gameState.score += 30; uiElements.scoreDisplay.innerText = gameState.score;
+                        this.currentTask++; this.cooldown = 60; this.setupBtns();
+                        if (this.currentTask >= this.tasks.length) stageComplete(50, "เก่งมาก! สัตว์แต่ละชนิดต้องการที่ต่างกัน");
+                    } else {
+                        showCenterMsg("ผิด! ลองใหม่นะ", "text-red-400"); this.cooldown = 60;
+                    }
+                },
+                update: function(ctx, arData, canvasW, canvasH) {
+                    if(this.currentTask >= this.tasks.length) return;
+                    let dir = 'center';
+                    if (arData.face) {
+                        let noseNorm = arData.face[1].x;
+                        if (noseNorm > 0.6) dir = 'left'; if (noseNorm < 0.4) dir = 'right';
+                    }
+                    if(this.cooldown > 0) this.cooldown--;
+
+                    let task = this.tasks[this.currentTask];
+                    ctx.font = "140px Arial"; ctx.textAlign = "center"; ctx.fillText(task.animal, canvasW / 2, canvasH / 2);
+                    ctx.font = "40px Prompt"; 
+                    ctx.fillStyle = dir === 'left' ? "#4ade80" : "white"; ctx.fillText(task.left, canvasW * 0.2, canvasH / 2);
+                    ctx.fillStyle = dir === 'right' ? "#4ade80" : "white"; ctx.fillText(task.right, canvasW * 0.8, canvasH / 2);
+
+                    if (arData.face && this.cooldown <= 0) {
+                         if (dir === 'left') this.checkAnswer('left');
+                         if (dir === 'right') this.checkAnswer('right');
+                    }
+                    ctx.font = "30px Prompt"; ctx.fillStyle = "white"; ctx.fillText(`ทำถูกต้อง: ${this.currentTask} / 3`, canvasW/2, canvasH*0.15);
+                }
+            },
+            {
+                id: 4,
+                title: "ด่านที่ 4: ดวงตา (การพรางตัว)",
+                desc: "เล็งเป้า(จมูก)ไปที่ 'กิ้งก่า' แล้ว 'กะพริบตา' 3 ตัว",
+                lesson: {
+                    title: "การพรางตัว (Camouflage)",
+                    text: "การพรางตัวคือการปรับสีผิว รูปร่าง หรือลวดลายให้กลมกลืนกับสภาพแวดล้อม เป็นสัญชาตญาณที่ช่วยให้สัตว์เหยื่อรอดพ้นจากสายตาผู้ล่า และช่วยให้ผู้ล่าซุ่มโจมตีได้ง่ายขึ้น"
+                },
+                found: 0, chameleon: {x: 0, y: 0, timer: 0}, blinkFallback: false, cooldown: 0,
+                init: function() { this.found = 0; this.spawn(); setupFallbackButtons([{label: "กะพริบตา (คลิก)", action: () => this.blinkFallback = true}]); },
+                spawn: function() { this.chameleon = { x: 0.2 + Math.random()*0.6, y: 0.2 + Math.random()*0.6, timer: 0 }; this.cooldown = 45; },
+                update: function(ctx, arData, canvasW, canvasH) {
+                    let isBlinking = this.blinkFallback, targetX = gameState.mousePos.x, targetY = gameState.mousePos.y;
+
+                    if (arData.face) {
+                        let nosePos = getCanvasPos(arData.face[1].x, arData.face[1].y);
+                        targetX = nosePos.x; targetY = nosePos.y;
+                        if (Math.abs(arData.face[145].y - arData.face[159].y) < 0.012 && Math.abs(arData.face[374].y - arData.face[386].y) < 0.012) isBlinking = true;
+                    }
+
+                    if(this.cooldown > 0) this.cooldown--;
+                    this.chameleon.timer++;
+                    if(this.chameleon.timer > 200) this.spawn(); // หนี
+
+                    ctx.font = "80px Arial";
+                    for(let i=0; i<10; i++) { ctx.fillText("🍃", (0.1*i)*canvasW, 0.3*canvasH); ctx.fillText("🌿", (0.1*i + 0.05)*canvasW, 0.7*canvasH); }
+
+                    let chamX = this.chameleon.x * canvasW, chamY = this.chameleon.y * canvasH;
+                    ctx.globalAlpha = 0.15 + Math.abs(Math.sin(this.chameleon.timer * 0.05)) * 0.1;
+                    ctx.font = "70px Arial"; ctx.textAlign = "center"; ctx.fillText("🦎", chamX, chamY); ctx.globalAlpha = 1.0;
+
+                    ctx.beginPath(); ctx.arc(targetX, targetY, 50, 0, 2 * Math.PI);
+                    ctx.strokeStyle = isBlinking ? "#ef4444" : "#4ade80"; ctx.lineWidth = 4; ctx.stroke();
+                    ctx.fillStyle = isBlinking ? "#ef4444" : "#4ade80";
+                    ctx.beginPath(); ctx.arc(targetX, targetY, 5, 0, 2 * Math.PI); ctx.fill();
+
+                    if (isBlinking && this.cooldown <= 0 && Math.hypot(targetX - chamX, targetY - chamY) < 80) {
+                        playSound('success'); this.found++; gameState.score += 30; uiElements.scoreDisplay.innerText = gameState.score;
+                        showCenterMsg("เจอแล้ว!", "text-yellow-400");
+                        if (this.found >= 3) stageComplete(50, "สุดยอด! การพรางตัวช่วยให้รอดพ้นจากศัตรู"); else this.spawn();
+                    }
+                    this.blinkFallback = false; 
+                    ctx.font = "30px Prompt"; ctx.fillStyle = "white"; ctx.fillText(`พบกิ้งก่า: ${this.found} / 3`, canvasW/2, canvasH*0.15);
+                }
+            },
+            {
+                id: 5,
+                title: "ด่านที่ 5: ร่างกาย (เอาชีวิตรอด)",
+                desc: "อินทรี(🦅) มาให้ 'ย่อตัว' | หมี(🐻) มาให้ 'ชูมือ' (ต้องรอด 3 ครั้ง)",
+                lesson: {
+                    title: "สัญชาตญาณเอาตัวรอด (Survival Behavior)",
+                    text: "สัตว์มีการปรับพฤติกรรมเมื่อเผชิญภัยคุกคาม เช่น การย่อหรือขดตัวให้เล็กเพื่อหลบซ่อน หรือการกางปีก/ชูมือให้ดูตัวใหญ่ขึ้นเพื่อขู่ศัตรู"
+                },
+                threats: [ { type: '🦅', action: 'squat', msg: "อินทรีบุก!", okMsg: "ซ่อนตัวมิดชิด!" }, { type: '🐻', action: 'raise', msg: "หมีบุก!", okMsg: "ตัวใหญ่กว่า หมีหนีไป!" } ],
+                currentThreat: null, timer: 0, successCount: 0,
+                init: function() { this.successCount = 0; this.nextThreat(); },
+                nextThreat: function() {
+                    this.currentThreat = this.threats[Math.floor(Math.random() * this.threats.length)];
+                    this.timer = 150; 
+                    setupFallbackButtons([ {label: "ย่อตัว (หลบ)", action: () => this.checkAction('squat')}, {label: "ชูมือ (ขู่)", action: () => this.checkAction('raise')} ]);
+                },
+                checkAction: function(act) {
+                    if (this.currentThreat.action === act) {
+                        playSound('success'); showCenterMsg(this.currentThreat.okMsg, "text-green-400");
+                        gameState.score += 30; uiElements.scoreDisplay.innerText = gameState.score; this.successCount++;
+                        if (this.successCount >= 3) stageComplete(50, "สัญชาตญาณเอาตัวรอดของคุณสุดยอดมาก!");
+                        else { this.nextThreat(); this.timer += 30; }
+                    } else {
+                        showCenterMsg("ผิดท่า! โดนโจมตี -10", "text-red-500");
+                        gameState.score = Math.max(0, gameState.score - 10); uiElements.scoreDisplay.innerText = gameState.score; this.nextThreat();
+                    }
+                },
+                update: function(ctx, arData, canvasW, canvasH) {
+                    let isSquatting = false, isRaisingHands = false;
+                    if (arData.pose) {
+                        if ((arData.pose[23].y + arData.pose[24].y) / 2 > 0.75) isSquatting = true; 
+                        let shoulderY = (arData.pose[11].y + arData.pose[12].y) / 2;
+                        if (arData.pose[15].y < shoulderY && arData.pose[16].y < shoulderY) isRaisingHands = true;
+                    }
+
+                    ctx.font = "150px Arial"; ctx.textAlign = "center";
+                    ctx.fillText("🌳", canvasW*0.2, canvasH*0.8); ctx.fillText("🌳", canvasW*0.8, canvasH*0.8);
+                    this.timer--;
+
+                    if (this.timer > 0) {
+                        ctx.font = "200px Arial";
+                        let scale = 1 + (150 - this.timer)*0.01;
+                        ctx.save(); ctx.translate(canvasW/2, canvasH*0.4); ctx.scale(scale, scale); ctx.fillText(this.currentThreat.type, 0, 0); ctx.restore();
+                        ctx.fillStyle = "rgba(255,0,0,0.5)"; ctx.fillRect(canvasW/2 - 150, canvasH*0.1, (this.timer/150)*300, 20);
+
+                        if (this.timer < 120) {
+                            if (isSquatting && this.currentThreat.action === 'squat') this.checkAction('squat');
+                            if (isRaisingHands && this.currentThreat.action === 'raise') this.checkAction('raise');
+                        }
+                    } else if (this.timer === 0) {
+                        showCenterMsg("ช้าไป! โดนโจมตี -10", "text-red-500");
+                        gameState.score = Math.max(0, gameState.score - 10); uiElements.scoreDisplay.innerText = gameState.score; this.nextThreat();
+                    }
+                    ctx.font = "30px Prompt"; ctx.fillStyle = "white"; ctx.fillText(`รอดชีวิต: ${this.successCount} / 3`, canvasW/2, canvasH*0.9);
+                }
+            },
+            {
+                id: 6,
+                title: "ด่านที่ 6: เสียง (ปลดล็อกความรู้)",
+                desc: "อ่านออกเสียงคำตอบที่ถูกต้องผ่านไมค์ (หรือพิมพ์)",
+                lesson: {
+                    title: "บทสรุป: วิวัฒนาการ",
+                    text: "สิ่งมีชีวิตต้องผ่าน 'การปรับตัว' (Adaptation) ทั้งรูปร่างและพฤติกรรมเพื่อให้สอดคล้องกับสิ่งแวดล้อม ผู้ที่ปรับตัวได้ดีที่สุดคือผู้รอดชีวิต และจะถ่ายทอดลักษณะนี้ไปยังรุ่นต่อไป (Evolution)"
+                },
+                questions: [ { q: "สัตว์เปลี่ยนสีกลืนกับสิ่งแวดล้อม เรียกว่าอะไร?", ans: "พรางตัว" }, { q: "อูฐมีอะไรไว้เก็บไขมัน?", ans: "โหนก" } ],
+                currentQ: null,
+                init: function() {
+                    this.currentQ = this.questions[Math.floor(Math.random() * this.questions.length)];
+                    setupFallbackButtons([{label: "พิมพ์คำตอบ", action: () => { uiElements.voiceModal.classList.remove('hidden-el'); uiElements.voiceInput.focus(); }}]);
+                    startSpeechRecognition(this.currentQ.ans);
+                },
+                update: function(ctx, arData, canvasW, canvasH) {
+                    ctx.font = "50px Prompt"; ctx.fillStyle = "white"; ctx.textAlign = "center"; ctx.fillText(this.currentQ.q, canvasW/2, canvasH/2 - 50);
+                    ctx.font = "30px Prompt"; ctx.fillStyle = "#fbbf24"; ctx.fillText(`(พูดคำตอบของคุณเพื่อผ่านด่าน!)`, canvasW/2, canvasH/2 + 50);
+                }
+            }
+        ];
+
+        function showCenterMsg(text, colorClass = "text-white") {
+            uiElements.centerMsg.innerText = text;
+            uiElements.centerMsg.className = `absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-4xl font-bold transition-opacity duration-300 drop-shadow-lg z-20 ${colorClass} opacity-100`;
+            setTimeout(() => uiElements.centerMsg.classList.replace('opacity-100', 'opacity-0'), 2000);
+        }
+
+        function createParticles(x, y, char) {
+            for(let i=0; i<3; i++) {
+                const p = document.createElement('div'); p.className = 'particle'; p.innerText = char;
+                p.style.left = x + (Math.random()*40-20) + 'px'; p.style.top = y + (Math.random()*40-20) + 'px';
+                document.body.appendChild(p); setTimeout(() => p.remove(), 1000);
+            }
+        }
+
+        function setupFallbackButtons(buttons) {
+            uiElements.dynamicControls.innerHTML = '';
+            buttons.forEach(btn => {
+                const el = document.createElement('button');
+                // ปรับปุ่มให้ทึบขึ้นเล็กน้อยเพื่อให้อ่านง่ายเมื่อไม่มีพื้นหลังกล่อง
+                el.className = "bg-slate-800/80 hover:bg-slate-700/90 px-5 py-3 rounded-xl border border-white/30 text-white font-semibold transition shadow-lg text-sm";
+                el.innerText = btn.label;
+                if (btn.action) el.onclick = btn.action;
+                uiElements.dynamicControls.appendChild(el);
+            });
+        }
+
+        function stageComplete(points, msg) {
+            if(!gameState.isRunning) return;
+            gameState.isRunning = false; 
+            stopTimer(); // หยุดเวลาทันทีที่ชนะ
+            
+            gameState.score += points;
+            uiElements.scoreDisplay.innerText = gameState.score;
+            showCenterMsg(msg, "text-green-400");
+            
+            setTimeout(() => {
+                showLessonScreen(gameState.currentStageIndex, false); // false = ผู้เล่นกดไปด่านต่อไปเอง
+            }, 2000);
+        }
+
+        function showLessonScreen(index, isAutoSkip) {
+            const stageData = stages[index];
+            uiElements.lessonTitle.innerText = stageData.lesson.title;
+            uiElements.lessonText.innerText = stageData.lesson.text;
+            
+            uiElements.fallbackControls.classList.add('hidden-el');
+            uiElements.lessonScreen.classList.remove('hidden-el');
+
+            clearTimeout(autoNextTimeout);
+
+            if (isAutoSkip) {
+                uiElements.lessonHeader.innerText = "สรุปความรู้ (เวลาหมด!)";
+                uiElements.lessonIcon.innerText = "⏱️";
+                uiElements.lessonHeader.classList.replace('text-yellow-400', 'text-red-400');
+                
+                let countdown = 5;
+                uiElements.nextStageBtn.innerText = `กำลังไปด่านต่อไปอัตโนมัติ (${countdown}s)...`;
+                uiElements.nextStageBtn.disabled = true;
+                uiElements.nextStageBtn.classList.add('opacity-70', 'cursor-not-allowed');
+
+                autoNextTimeout = setInterval(() => {
+                    countdown--;
+                    uiElements.nextStageBtn.innerText = `กำลังไปด่านต่อไปอัตโนมัติ (${countdown}s)...`;
+                    if(countdown <= 0) {
+                        clearInterval(autoNextTimeout);
+                        uiElements.nextStageBtn.disabled = false;
+                        uiElements.nextStageBtn.classList.remove('opacity-70', 'cursor-not-allowed');
+                        uiElements.nextStageBtn.click();
+                    }
+                }, 1000);
+
+            } else {
+                uiElements.lessonHeader.innerText = "สรุปความรู้จากด่านนี้";
+                uiElements.lessonIcon.innerText = "📖";
+                uiElements.lessonHeader.classList.replace('text-red-400', 'text-yellow-400');
+                uiElements.nextStageBtn.innerText = "ไปด่านต่อไป ➔";
+                uiElements.nextStageBtn.disabled = false;
+                uiElements.nextStageBtn.classList.remove('opacity-70', 'cursor-not-allowed');
+            }
+        }
+
+        uiElements.nextStageBtn.addEventListener('click', () => {
+            clearInterval(autoNextTimeout);
+            uiElements.lessonScreen.classList.add('hidden-el');
+            uiElements.fallbackControls.classList.remove('hidden-el');
+            
+            gameState.currentStageIndex++;
+            if (gameState.currentStageIndex < stages.length) {
+                loadStage(gameState.currentStageIndex);
+            } else {
+                endGame();
+            }
+        });
+
+        function loadStage(index) {
+            const stage = stages[index];
+            uiElements.stageTitle.innerText = stage.title;
+            uiElements.stageDesc.innerText = stage.desc;
+            stage.init();
+            gameState.isRunning = true;
+            startTimer(); // เริ่มจับเวลาใหม่เมื่อเริ่มด่าน
+        }
+
+        function endGame() {
+            uiElements.hud.classList.add('hidden-el');
+            uiElements.fallbackControls.classList.add('hidden-el');
+            uiElements.endScreen.classList.remove('hidden-el');
+            uiElements.finalScore.innerText = gameState.score;
+            
+            let grade = 'C';
+            if(gameState.score >= 450) grade = 'S';
+            else if(gameState.score >= 350) grade = 'A';
+            else if(gameState.score >= 200) grade = 'B';
+            uiElements.finalGrade.innerText = grade;
+        }
+
+        function startSpeechRecognition(keyword) {
+            if (!('webkitSpeechRecognition' in window)) return;
+            if(!gameState.speechRecognition) {
+                gameState.speechRecognition = new webkitSpeechRecognition();
+                gameState.speechRecognition.lang = 'th-TH';
+                gameState.speechRecognition.onresult = function(e) {
+                    const txt = e.results[0][0].transcript.trim();
+                    checkVoiceAnswer(txt, keyword || (stages[5].currentQ ? stages[5].currentQ.ans : "พรางตัว"));
+                };
+            }
+            try { gameState.speechRecognition.start(); } catch(e) {}
+        }
+        
+        function checkVoiceAnswer(text, keyword) {
+            if (text.includes(keyword)) {
+                uiElements.voiceModal.classList.add('hidden-el');
+                if(gameState.speechRecognition) gameState.speechRecognition.stop();
+                playSound('success');
+                stageComplete(100, "ถูกต้อง! ความรู้นี้จะช่วยให้คุณรอดชีวิต");
+            } else {
+                showCenterMsg("ได้ยินว่า: " + text + " (ลองใหม่)", "text-yellow-400");
+            }
+        }
+
+        uiElements.voiceBtn.addEventListener('click', () => {
+            checkVoiceAnswer(uiElements.voiceInput.value, stages[5].currentQ ? stages[5].currentQ.ans : "พรางตัว");
+        });
+
+        function updateMousePos(evt) {
+            let rect = canvasElement.getBoundingClientRect();
+            gameState.mousePos.x = evt.clientX - rect.left;
+            gameState.mousePos.y = evt.clientY - rect.top;
+        }
+        window.addEventListener('mousemove', updateMousePos);
+        window.addEventListener('mousedown', (e) => { updateMousePos(e); gameState.mousePos.isDown = true; });
+        window.addEventListener('mouseup', () => { gameState.mousePos.isDown = false; });
+        
+        window.addEventListener('touchstart', (e) => { gameState.mousePos.x = e.touches[0].clientX; gameState.mousePos.y = e.touches[0].clientY; gameState.mousePos.isDown = true; });
+        window.addEventListener('touchmove', (e) => { gameState.mousePos.x = e.touches[0].clientX; gameState.mousePos.y = e.touches[0].clientY; });
+        window.addEventListener('touchend', () => { gameState.mousePos.isDown = false; });
+
+        function drawLandmarks(ctx, landmarks, color, radius = 2) {
+            if(!landmarks) return;
+            ctx.fillStyle = color;
+            landmarks.forEach(lm => {
+                let pos = getCanvasPos(lm.x, lm.y);
+                ctx.beginPath(); ctx.arc(pos.x, pos.y, radius, 0, 2 * Math.PI); ctx.fill();
+            });
+        }
+
+        function onResults(results) {
+            gameState.arData.face = results.faceLandmarks;
+            gameState.arData.pose = results.poseLandmarks;
+            gameState.arData.leftHand = results.leftHandLandmarks;
+            gameState.arData.rightHand = results.rightHandLandmarks;
+
+            if (uiElements.startBtn.classList.contains('hidden-el') && uiElements.startScreen.style.display !== 'none') {
+                uiElements.loadingStatus.classList.add('hidden-el');
+                uiElements.startBtn.classList.remove('hidden-el');
+            }
+        }
+
+        const holistic = new Holistic({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/holistic/${file}`});
+        holistic.setOptions({ modelComplexity: 1, smoothLandmarks: true, refineFaceLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+        holistic.onResults(onResults);
+
+        const camera = new Camera(videoElement, { onFrame: async () => { await holistic.send({image: videoElement}); }, width: 1280, height: 720 });
+
+        function gameLoop(now) {
+            gameState.frameCount++;
+            if (now - gameState.lastFrameTime >= 1000) {
+                gameState.fps = gameState.frameCount; gameState.frameCount = 0; gameState.lastFrameTime = now;
+                uiElements.fpsDisplay.innerText = gameState.fps;
+            }
+
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+            if(videoElement.readyState === videoElement.HAVE_ENOUGH_DATA) {
+                 canvasCtx.save();
+                 const scale = Math.max(canvasElement.width / videoElement.videoWidth, canvasElement.height / videoElement.videoHeight);
+                 const drawW = videoElement.videoWidth * scale, drawH = videoElement.videoHeight * scale;
+                 canvasCtx.translate(canvasElement.width / 2, canvasElement.height / 2);
+                 canvasCtx.scale(-1, 1);
+                 canvasCtx.drawImage(videoElement, -drawW / 2, -drawH / 2, drawW, drawH);
+                 canvasCtx.restore();
+            }
+
+            if (gameState.arData.face) drawLandmarks(canvasCtx, gameState.arData.face, 'rgba(0, 255, 255, 0.4)', 1);
+            if (gameState.arData.rightHand) drawLandmarks(canvasCtx, gameState.arData.rightHand, 'rgba(0, 255, 0, 0.8)', 4);
+            if (gameState.arData.pose) drawLandmarks(canvasCtx, gameState.arData.pose, 'rgba(255, 0, 255, 0.6)', 3);
+
+            if (gameState.isRunning && gameState.currentStageIndex < stages.length) {
+                stages[gameState.currentStageIndex].update(canvasCtx, gameState.arData, canvasElement.width, canvasElement.height);
+            }
+            requestAnimationFrame(gameLoop);
+        }
+
+        uiElements.startBtn.addEventListener('click', () => {
+            initAudio(); // ปลดล็อกระบบเสียงของ Browser
+            uiElements.startScreen.classList.add('fade-out');
+            setTimeout(() => {
+                uiElements.startScreen.classList.add('hidden-el');
+                uiElements.startScreen.style.display = 'none';
+                uiElements.hud.classList.remove('hidden-el');
+                uiElements.fallbackControls.classList.remove('hidden-el');
+                loadStage(0);
+            }, 500);
+        });
+
+        camera.start().catch(err => {
+            uiElements.loadingStatus.innerText = "ไม่สามารถเปิดกล้องได้ กรุณาใช้โหมดสำรอง (คลิกเริ่มเกมได้เลย)";
+            uiElements.loadingStatus.classList.replace('text-yellow-400', 'text-red-400');
+            uiElements.startBtn.classList.remove('hidden-el');
+        });
+
+        requestAnimationFrame(gameLoop);
+    </script>
+</body>
+</html>
